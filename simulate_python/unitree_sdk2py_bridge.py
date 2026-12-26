@@ -1,3 +1,4 @@
+import math
 import mujoco
 import numpy as np
 import pygame
@@ -12,15 +13,14 @@ from unitree_sdk2py.idl.default import unitree_go_msg_dds__SportModeState_
 from unitree_sdk2py.idl.default import unitree_go_msg_dds__WirelessController_
 from unitree_sdk2py.utils.thread import RecurrentThread
 
-import config
-if config.ROBOT=="g1":
-    from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
-    from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
-    from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowState_ as LowState_default
-else:
-    from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_
-    from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_
-    from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowState_ as LowState_default
+# Both idls are imported here; the one to use is picked at runtime from the
+# actuator count of the loaded model, see UnitreeSdk2Bridge.__init__.
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_ as LowCmdGo_
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowState_ as LowStateGo_
+from unitree_sdk2py.idl.default import unitree_go_msg_dds__LowState_ as LowStateGo_default
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_ as LowCmdHg_
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_ as LowStateHg_
+from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowState_ as LowStateHg_default
 
 TOPIC_LOWCMD = "rt/lowcmd"
 TOPIC_LOWSTATE = "rt/lowstate"
@@ -43,6 +43,18 @@ class UnitreeSdk2Bridge:
         self.have_frame_sensor = False
         self.dt = self.mj_model.opt.timestep
         self.idl_type = (self.num_motor > NUM_MOTOR_IDL_GO) # 0: unitree_go, 1: unitree_hg
+
+        # go2/b2/b2w/h1/go2w use the unitree_go idl (20 motor slots), g1/h1_2/as2
+        # use unitree_hg (35 slots). Pick from the actuator count of the loaded
+        # model so the topic types match whatever robot the config selected.
+        if self.idl_type:
+            LowCmd_, LowState_, LowState_default = LowCmdHg_, LowStateHg_, LowStateHg_default
+        else:
+            LowCmd_, LowState_, LowState_default = LowCmdGo_, LowStateGo_, LowStateGo_default
+        print(
+            f"[UnitreeSdk2Bridge] {self.num_motor} actuators -> "
+            f"unitree_{'hg' if self.idl_type else 'go'} idl"
+        )
 
         self.joystick = None
 
@@ -108,7 +120,7 @@ class UnitreeSdk2Bridge:
             "left": 15,
         }
 
-    def LowCmdHandler(self, msg: LowCmd_):
+    def LowCmdHandler(self, msg):
         if self.mj_data != None:
             for i in range(self.num_motor):
                 self.mj_data.ctrl[i] = (
@@ -398,11 +410,22 @@ class UnitreeSdk2Bridge:
 
 class ElasticBand:
 
-    def __init__(self):
-        self.stiffness = 200
-        self.damping = 100
+    def __init__(self, init_pos=None):
+        # Sized for a ~30-70kg humanoid (h1/h1_2/g1): stiffness gives a few cm
+        # of sag under full body weight instead of the old default's several
+        # meters, damping is close to critical (2*sqrt(stiffness*mass)) so it
+        # settles without bouncing.
+        self.stiffness = 8000
+        self.damping = 1500
         self.point = np.array([0, 0, 3])
-        self.length = 0
+        if init_pos is None:
+            self.length = 0
+        else:
+            # Rest length = distance to the robot's spawn pose, so the band
+            # starts slack/taut right where the robot already is instead of
+            # yanking it toward self.point or needing several key presses
+            # to catch up before it can hold any weight.
+            self.length = np.linalg.norm(self.point - np.asarray(init_pos))
         self.enable = True
 
     def Advance(self, x, dx):
@@ -426,3 +449,30 @@ class ElasticBand:
             self.length += 0.1
         if key == glfw.KEY_9:
             self.enable = not self.enable
+
+
+class TorsoDisturbance:
+    """
+    Rocks a suspended robot back and forth around one world axis by applying
+    an oscillating external torque, so a balance controller (e.g.
+    balance_arms_imu.py's IMU-pitch compensation) has something to react to
+    without needing to shove the robot by hand in the viewer.
+
+    Meant to be used together with ElasticBand (ENABLE_ELASTIC_BAND) so the
+    robot is hanging free to rotate instead of standing on the ground.
+    """
+
+    # xfrc_applied torque-column offsets (added to 3, see unitree_mujoco.py)
+    ROLL, PITCH, YAW = 0, 1, 2
+
+    def __init__(self, torque=25.0, frequency=0.4, axis=PITCH):
+        self.torque = torque        # Nm, peak torque of the oscillation
+        self.frequency = frequency  # Hz
+        self.axis = axis            # ROLL (x), PITCH (y) or YAW (z)
+        self.enable = True
+
+    def Advance(self, t):
+        """Returns the oscillating torque (Nm) to apply at time t (s)."""
+        if not self.enable:
+            return 0.0
+        return self.torque * math.sin(2 * math.pi * self.frequency * t)

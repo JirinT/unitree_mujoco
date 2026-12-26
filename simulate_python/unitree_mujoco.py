@@ -5,7 +5,7 @@ from threading import Thread
 import threading
 
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-from unitree_sdk2py_bridge import UnitreeSdk2Bridge, ElasticBand
+from unitree_sdk2py_bridge import UnitreeSdk2Bridge, ElasticBand, TorsoDisturbance
 
 import config
 
@@ -17,8 +17,8 @@ mj_data = mujoco.MjData(mj_model)
 
 
 if config.ENABLE_ELASTIC_BAND:
-    elastic_band = ElasticBand()
-    if config.ROBOT == "h1" or config.ROBOT == "g1":
+    elastic_band = ElasticBand(mj_data.qpos[:3])
+    if config.ROBOT == "h1" or config.ROBOT == "g1" or config.ROBOT == "h1_2":
         band_attached_link = mj_model.body("torso_link").id
     else:
         band_attached_link = mj_model.body("base_link").id
@@ -27,6 +27,20 @@ if config.ENABLE_ELASTIC_BAND:
     )
 else:
     viewer = mujoco.viewer.launch_passive(mj_model, mj_data)
+
+if config.ENABLE_TORSO_DISTURBANCE:
+    disturbance_axis = {
+        "roll": TorsoDisturbance.ROLL,
+        "pitch": TorsoDisturbance.PITCH,
+        "yaw": TorsoDisturbance.YAW,
+    }[config.DISTURBANCE_AXIS]
+    torso_disturbance = TorsoDisturbance(
+        config.DISTURBANCE_TORQUE, config.DISTURBANCE_FREQUENCY, disturbance_axis
+    )
+    if config.ROBOT == "h1" or config.ROBOT == "g1" or config.ROBOT == "h1_2":
+        disturbance_link = mj_model.body("torso_link").id
+    else:
+        disturbance_link = mj_model.body("base_link").id
 
 mj_model.opt.timestep = config.SIMULATE_DT
 num_motor_ = mj_model.nu
@@ -56,6 +70,10 @@ def SimulationThread():
                 mj_data.xfrc_applied[band_attached_link, :3] = elastic_band.Advance(
                     mj_data.qpos[:3], mj_data.qvel[:3]
                 )
+        if config.ENABLE_TORSO_DISTURBANCE:
+            mj_data.xfrc_applied[disturbance_link, 3 + torso_disturbance.axis] = (
+                torso_disturbance.Advance(mj_data.time)
+            )
         mujoco.mj_step(mj_model, mj_data)
 
         locker.release()
