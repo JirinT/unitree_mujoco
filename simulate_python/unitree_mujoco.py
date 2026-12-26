@@ -1,3 +1,4 @@
+import os
 import time
 import mujoco
 import mujoco.viewer
@@ -15,6 +16,16 @@ locker = threading.Lock()
 mj_model = mujoco.MjModel.from_xml_path(config.ROBOT_SCENE)
 mj_data = mujoco.MjData(mj_model)
 
+
+# Publish the nominal H1-2 state before advancing physics on CWI startup.
+cwi_start = os.environ.get("CWI_START") == "1"
+if cwi_start:
+    if (config.ROBOT, config.DOMAIN_ID, config.INTERFACE) != ("h1_2", 1, "lo"):
+        raise ValueError("CWI requires h1_2 on domain 1, lo")
+    mj_data.qpos[2] = 1.02
+    mj_data.qpos[7:] = ([0, -.2, 0, .5, -.3, 0] * 2 + [0]
+                        + [.28, 0, 0, .52, 0, 0, 0] * 2)
+    mujoco.mj_forward(mj_model, mj_data)
 
 if config.ENABLE_ELASTIC_BAND:
     elastic_band = ElasticBand(mj_data.qpos[:3])
@@ -59,6 +70,11 @@ def SimulationThread():
         unitree.SetupJoystick(device_id=0, js_type=config.JOYSTICK_TYPE)
     if config.PRINT_SCENE_INFORMATION:
         unitree.PrintSceneInformation()
+
+    if cwi_start:
+        print("Waiting for CWI motor torques...", flush=True)
+        while viewer.is_running() and not mj_data.ctrl.any():
+            time.sleep(.001)
 
     while viewer.is_running():
         step_start = time.perf_counter()
