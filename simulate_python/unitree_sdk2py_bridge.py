@@ -31,9 +31,17 @@ MOTOR_SENSOR_NUM = 3
 NUM_MOTOR_IDL_GO = 20
 NUM_MOTOR_IDL_HG = 35
 
+CWI_SUPPORT = 0x435749  # Simulated H1-2 startup handshake in reserve[0].
+
 class UnitreeSdk2Bridge:
 
-    def __init__(self, mj_model, mj_data):
+    def __init__(self, mj_model, mj_data, *, rehearse=False):
+        self.rehearse = rehearse
+        self.ramp_started = False
+        self.policy_active = False
+        if rehearse:
+            from unitree_sdk2py.utils.crc import CRC
+            self.crc = CRC()
         self.mj_model = mj_model
         self.mj_data = mj_data
 
@@ -70,6 +78,8 @@ class UnitreeSdk2Bridge:
 
         # Unitree sdk2 message
         self.low_state = LowState_default()
+        if rehearse:
+            self.low_state.reserve[0] = CWI_SUPPORT
         self.low_state_puber = ChannelPublisher(TOPIC_LOWSTATE, LowState_)
         self.low_state_puber.Init()
         self.lowStateThread = RecurrentThread(
@@ -121,6 +131,8 @@ class UnitreeSdk2Bridge:
         }
 
     def LowCmdHandler(self, msg):
+        if self.rehearse and (msg.reserve[0] != CWI_SUPPORT or self.crc.Crc(msg) != msg.crc):
+            return
         if self.mj_data != None:
             for i in range(self.num_motor):
                 self.mj_data.ctrl[i] = (
@@ -133,6 +145,11 @@ class UnitreeSdk2Bridge:
                         - self.mj_data.sensordata[i + self.num_motor]
                     )
                 )
+
+            if self.rehearse:
+                self.ramp_started = True
+                if msg.reserve[1] == 1 and msg.motor_cmd[0].kp > 0:
+                    self.policy_active = True
 
     def PublishLowState(self):
         if self.mj_data != None:
@@ -232,6 +249,9 @@ class UnitreeSdk2Bridge:
                 self.low_state.wireless_remote[12:16] = packs[2]
                 self.low_state.wireless_remote[20:24] = packs[3]
 
+            if self.rehearse:
+                self.low_state.tick = (self.low_state.tick + 1) % (1 << 32)
+                self.low_state.crc = self.crc.Crc(self.low_state)
             self.low_state_puber.Write(self.low_state)
 
     def PublishHighState(self):
