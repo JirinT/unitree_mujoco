@@ -38,6 +38,8 @@ class UnitreeSdk2Bridge:
     def __init__(self, mj_model, mj_data, *, rehearse=False):
         self.rehearse = rehearse
         self.ramp_started = False
+        self.lower_requested = False
+        self.grounded = False
         self.policy_active = False
         if rehearse:
             from unitree_sdk2py.utils.crc import CRC
@@ -148,7 +150,8 @@ class UnitreeSdk2Bridge:
 
             if self.rehearse:
                 self.ramp_started = True
-                if msg.reserve[1] == 1 and msg.motor_cmd[0].kp > 0:
+                self.lower_requested = msg.reserve[2] == 1
+                if self.grounded and msg.reserve[1] == 1 and msg.motor_cmd[0].kp > 0:
                     self.policy_active = True
 
     def PublishLowState(self):
@@ -251,6 +254,7 @@ class UnitreeSdk2Bridge:
 
             if self.rehearse:
                 self.low_state.tick = (self.low_state.tick + 1) % (1 << 32)
+                self.low_state.reserve[2] = int(self.grounded)
                 self.low_state.crc = self.crc.Crc(self.low_state)
             self.low_state_puber.Write(self.low_state)
 

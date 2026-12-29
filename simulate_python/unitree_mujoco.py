@@ -20,7 +20,8 @@ if rehearse:
         raise ValueError("Disable the elastic band and disturbance for supported startup")
     spec = mujoco.MjSpec.from_file(config.ROBOT_SCENE)
     spec.add_equality(name="cwi_support", type=mujoco.mjtEq.mjEQ_WELD,
-                      objtype=mujoco.mjtObj.mjOBJ_BODY, name1="pelvis", solref=[.01, 1.])
+                      objtype=mujoco.mjtObj.mjOBJ_BODY, name1="world", name2="pelvis",
+                      data=[0, 0, 0, 0, 0, 1.15, 1, 0, 0, 0, 1], solref=[.01, 1.])
     mj_model = spec.compile()
     support_id = mj_model.equality("cwi_support").id
 else:
@@ -33,6 +34,10 @@ cwi_start = startup in ("1", "ramp")
 if cwi_start:
     if (config.ROBOT, config.DOMAIN_ID, config.INTERFACE) != ("h1_2", 1, "lo"):
         raise ValueError("CWI requires h1_2 on domain 1, lo")
+if rehearse:
+    mj_data.qpos[2] = 1.15
+    feet = {mj_model.body(side + "_ankle_roll_link").id for side in ("left", "right")}
+    floor = mj_model.geom("floor").id
 if startup == "1":
     mj_data.qpos[2] = 1.02
     mj_data.qpos[7:] = ([0, -.2, 0, .5, -.3, 0] * 2 + [0]
@@ -107,6 +112,14 @@ def SimulationThread():
             mj_data.xfrc_applied[disturbance_link, 3 + torso_disturbance.axis] = (
                 torso_disturbance.Advance(mj_data.time)
             )
+        if rehearse and unitree.lower_requested and not unitree.policy_active:
+            contact_feet = {mj_model.geom_bodyid[g] for c in mj_data.contact
+                            if c.dist <= 0 and floor in c.geom for g in c.geom if g != floor}
+            unitree.grounded = feet <= contact_feet
+            if not unitree.grounded:
+                # The world-to-pelvis weld stores its vertical offset at index 5.
+                weld = mj_model.eq_data[support_id]
+                weld[5] = max(1.0, weld[5] - .05 * mj_model.opt.timestep)
         if rehearse and unitree.policy_active and mj_data.eq_active[support_id]:
             mj_data.eq_active[support_id] = 0
             print(f"Virtual support released at simulation time {mj_data.time:.3f} s", flush=True)
